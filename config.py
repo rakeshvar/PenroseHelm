@@ -329,7 +329,13 @@ def _append_overrides(
 def load_config(argv: list[str] | None = None) -> tuple[Config, argparse.Namespace]:
     parser = argparse.ArgumentParser(description="Train PenroseHelm OTFM")
     parser.add_argument("--config", type=Path, help="Optional experiment YAML")
-    parser.add_argument("--resume", type=Path, help="Checkpoint to resume")
+    initialization = parser.add_mutually_exclusive_group()
+    initialization.add_argument("--resume", type=Path, help="Checkpoint to resume")
+    initialization.add_argument(
+        "--init-weights",
+        type=Path,
+        help="Load model weights while resetting optimization state",
+    )
     parser.add_argument("--symmetry", type=int)
     parser.add_argument("--num-tiles", type=int)
     parser.add_argument("--num-cool-classes", type=int)
@@ -352,8 +358,11 @@ def load_config(argv: list[str] | None = None) -> tuple[Config, argparse.Namespa
     args = parser.parse_args(argv)
 
     merged = _read_yaml(PROJECT_DIR / "config.yaml")
-    if args.resume:
-        checkpoint = torch.load(args.resume, map_location="cpu", weights_only=False)
+    source_checkpoint = args.resume or args.init_weights
+    if source_checkpoint:
+        checkpoint = torch.load(
+            source_checkpoint, map_location="cpu", weights_only=False
+        )
         _merge(merged, checkpoint["config"])
     if args.config:
         _merge(merged, _read_yaml(args.config))

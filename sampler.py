@@ -26,6 +26,7 @@ SPUR_DIR = Path(
 if not (SPUR_DIR / "sampler.py").exists():
     raise ImportError(f"PenroseSpur not found at {SPUR_DIR}; set PENROSE_SPUR_PATH")
 sys.path.insert(0, str(SPUR_DIR))
+from show import save_tiles_svg  # noqa: E402
 
 
 def _load_spur_file(name: str) -> Any:
@@ -189,13 +190,13 @@ def save_sample_svg(
     symmetry: int,
     side: float,
 ) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    polygons = _polygons(geometry, colors, symmetry, side)
-    return _spur_svg.save_polygons(
+    return save_tiles_svg(
         path,
-        polygons,
-        colors.detach().cpu().numpy(),
-        palette=symmetry,
+        geometry,
+        colors,
+        symmetry=symmetry,
+        side=side,
+        angle_scale=ANGLE_SCALE,
         show_arcs=symmetry == 5,
     )
 

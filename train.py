@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import random
+import time
 from typing import Any
 
 import numpy as np
@@ -44,8 +45,14 @@ def seed_everything(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-def build_scheduler(optimizer: torch.optim.Optimizer, config: Config) -> LambdaLR:
-    epochs = config.train.num_epochs
+def build_scheduler(
+    optimizer: torch.optim.Optimizer,
+    config: Config,
+    phase_start_epoch: int = 0,
+) -> LambdaLR:
+    epochs = config.train.num_epochs - phase_start_epoch
+    if epochs <= 0:
+        raise ValueError("optimization phase must contain at least one epoch")
     warmup = min(10, math.floor(0.05 * epochs))
     floor = config.train.min_lr_factor
 
@@ -87,7 +94,13 @@ class WandbLogger:
             "name": run_name,
             "config": {**config.to_dict(), "parameter_counts": parameter_counts},
         }
-        if run_id:
+        rewind_step = os.environ.get("WANDB_RESUME_FROM_STEP")
+        if rewind_step and run_id:
+            step = int(rewind_step)
+            if step < 0:
+                raise ValueError("WANDB_RESUME_FROM_STEP must be nonnegative")
+            kwargs["resume_from"] = f"{run_id}?_step={step}"
+        elif run_id:
             kwargs.update(
                 id=run_id,
                 resume="must" if resume_existing else "never",
@@ -116,7 +129,7 @@ def _move_optimizer_state(
                 state[key] = value.to(device)
 
 
-def train(config: Config) -> Path | None:
+def train(config: Config, init_weights_path: Path | None = None) -> Path | None:
     seed_everything(config.train.seed)
     device = choose_device(config.train.device)
     resume_path = Path(config.output.resume) if config.output.resume else None
@@ -125,8 +138,15 @@ def train(config: Config) -> Path | None:
         if resume_path
         else None
     )
+    initialization = (
+        torch.load(init_weights_path, map_location="cpu", weights_only=False)
+        if init_weights_path
+        else None
+    )
     if resume:
         validate_resume_config(config, resume["config"])
+    if initialization:
+        validate_resume_config(config, initialization["config"])
 
     spur = build_spur(config, device)
     model = DirectTransformer(config.model, len(spur.class_names)).to(device)
@@ -136,11 +156,12 @@ def train(config: Config) -> Path | None:
         lr=config.train.learning_rate,
         weight_decay=config.train.weight_decay,
     )
-    scheduler = build_scheduler(optimizer, config)
     training_generator = make_generator(device, config.train.seed)
     sampling_generator = make_generator(device, config.reverse.seed)
 
     if resume:
+        phase_start_epoch = int(resume.get("optimization_phase_start_epoch", 0))
+        scheduler = build_scheduler(optimizer, config, phase_start_epoch)
         model.load_state_dict(resume["model"])
         optimizer.load_state_dict(resume["optimizer"])
         scheduler.load_state_dict(resume["scheduler"])
@@ -150,13 +171,45 @@ def train(config: Config) -> Path | None:
         global_step = int(resume["global_step"])
         identifier = str(resume["identifier"])
         output_directory = Path(resume["output_directory"])
-        run_name = str(resume["wandb_run_name"])
-        wandb_run_id = resume.get("wandb_run_id")
+        run_name = config.wandb.run_name or str(resume["wandb_run_name"])
+        wandb_run_id = config.wandb.run_id or resume.get("wandb_run_id")
         best_epoch = int(resume["best_epoch"])
         best_loss = float(resume["best_primary_metric"])
+        initialization_metadata = resume.get("initialization")
+    elif initialization:
+        model.load_state_dict(initialization["model"], strict=True)
+        start_epoch = int(initialization["epoch"]) + 1
+        global_step = int(initialization["global_step"])
+        phase_start_epoch = start_epoch
+        scheduler = build_scheduler(optimizer, config, phase_start_epoch)
+        identifier = make_identifier(config)
+        output_directory = Path(config.output.directory) / identifier
+        run_name = (
+            config.wandb.run_name
+            or initialization.get("wandb_run_name")
+            or make_run_name(config)
+        )
+        wandb_run_id = (
+            config.wandb.run_id
+            or initialization.get("wandb_run_id")
+            or run_name
+        )
+        best_epoch = -1
+        best_loss = math.inf
+        initialization_metadata = {
+            "mode": "weights_only",
+            "source_checkpoint": str(init_weights_path),
+            "source_identifier": str(initialization.get("identifier", "")),
+            "source_epoch": int(initialization["epoch"]),
+            "source_global_step": int(initialization["global_step"]),
+            "source_geometry": "euclidean_angle",
+            "training_geometry": "circular_shortest_angle",
+        }
     else:
         start_epoch = 0
         global_step = 0
+        phase_start_epoch = 0
+        scheduler = build_scheduler(optimizer, config, phase_start_epoch)
         identifier = make_identifier(config)
         output_directory = Path(config.output.directory) / identifier
         default_run_name = make_run_name(config)
@@ -164,6 +217,7 @@ def train(config: Config) -> Path | None:
         wandb_run_id = config.wandb.run_id or run_name
         best_epoch = -1
         best_loss = math.inf
+        initialization_metadata = None
 
     checkpoint_directory = output_directory / "checkpoints"
     svg_directory = output_directory / "svg"
@@ -175,7 +229,14 @@ def train(config: Config) -> Path | None:
         config,
         run_name,
         wandb_run_id,
-        resume_existing=resume is not None,
+        resume_existing=(
+            resume is not None
+            and wandb_run_id == resume.get("wandb_run_id")
+        )
+        or (
+            initialization is not None
+            and wandb_run_id == initialization.get("wandb_run_id")
+        ),
         parameter_counts={
             "total": total_parameters,
             "trainable": trainable_parameters,
@@ -193,6 +254,7 @@ def train(config: Config) -> Path | None:
     last_checkpoint: Path | None = resume_path
     try:
         for epoch in range(start_epoch, config.train.num_epochs):
+            epoch_started = time.perf_counter()
             model.train()
             loss_sum = 0.0
             gradient_norm_sum = 0.0
@@ -254,14 +316,6 @@ def train(config: Config) -> Path | None:
                 config.spur.symmetry,
                 float(spur.side),
             )
-            logger.log(metrics, epoch)
-            print(
-                f"Epoch {epoch:03d} "
-                f"loss={metrics['average_training_loss']:.6f} "
-                f"lattice={metrics['lattice_loss']:.6f} "
-                f"grad={metrics['gradient_norm']:.6f} "
-                f"lr={metrics['learning_rate']:.6g}"
-            )
 
             payload = {
                 "epoch": epoch,
@@ -274,6 +328,8 @@ def train(config: Config) -> Path | None:
                 "diffuser": {"time_schedule": diffuser.time_schedule},
                 "optimizer": optimizer.state_dict(),
                 "scheduler": scheduler.state_dict(),
+                "optimization_phase_start_epoch": phase_start_epoch,
+                "initialization": initialization_metadata,
                 "config": config.to_dict(),
                 "symmetry": config.spur.symmetry,
                 "side": float(spur.side),
@@ -293,14 +349,24 @@ def train(config: Config) -> Path | None:
             retain_newest_and_best(
                 checkpoint_directory, identifier, epoch, best_epoch
             )
+            metrics["epoch_seconds"] = time.perf_counter() - epoch_started
+            logger.log(metrics, epoch)
+            print(
+                f"Epoch {epoch:03d} "
+                f"loss={metrics['average_training_loss']:.6f} "
+                f"lattice={metrics['lattice_loss']:.6f} "
+                f"grad={metrics['gradient_norm']:.6f} "
+                f"lr={metrics['learning_rate']:.6g} "
+                f"seconds={metrics['epoch_seconds']:.1f}"
+            )
     finally:
         logger.finish()
     return last_checkpoint
 
 
 def main() -> None:
-    config, _ = load_config()
-    train(config)
+    config, args = load_config()
+    train(config, init_weights_path=args.init_weights)
 
 
 if __name__ == "__main__":

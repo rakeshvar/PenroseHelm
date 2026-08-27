@@ -279,8 +279,49 @@ def check_fresh_process_resume(root: Path) -> None:
     svg_directory = Path(first["output_directory"]) / "svg"
     assert (svg_directory / f"{first['identifier']}_e000.svg").exists()
 
+    migration_output = root / "migration-outputs"
+    migration_config = root / "migration.yaml"
+    write_config(
+        migration_config,
+        smoke_values(migration_output, epochs=2),
+    )
     run_command(
-        ["--resume", str(first_path), "-t", "num_epochs=2"],
+        [
+            "--init-weights",
+            str(first_path),
+            "--config",
+            str(migration_config),
+        ],
+        environment,
+    )
+    _, migrated = newest_checkpoint(migration_output)
+    assert migrated["epoch"] == 1
+    assert migrated["global_step"] == 2
+    assert migrated["optimization_phase_start_epoch"] == 1
+    assert migrated["best_epoch"] == 1
+    assert migrated["output_directory"] != first["output_directory"]
+    assert migrated["wandb_run_id"] == first["wandb_run_id"]
+    assert migrated["initialization"] == {
+        "mode": "weights_only",
+        "source_checkpoint": str(first_path),
+        "source_identifier": first["identifier"],
+        "source_epoch": 0,
+        "source_global_step": 1,
+        "source_geometry": "euclidean_angle",
+        "training_geometry": "circular_shortest_angle",
+    }
+
+    run_command(
+        [
+            "--resume",
+            str(first_path),
+            "-t",
+            "num_epochs=2",
+            "-w",
+            "run_name=helm-relaunch",
+            "-w",
+            "run_id=helm-relaunch",
+        ],
         environment,
     )
     newest_path, resumed = newest_checkpoint(output)
@@ -288,7 +329,8 @@ def check_fresh_process_resume(root: Path) -> None:
     assert resumed["global_step"] == 2
     assert resumed["identifier"] == first["identifier"]
     assert resumed["output_directory"] == first["output_directory"]
-    assert resumed["wandb_run_id"] == first["wandb_run_id"]
+    assert resumed["wandb_run_name"] == "helm-relaunch"
+    assert resumed["wandb_run_id"] == "helm-relaunch"
     assert (svg_directory / f"{first['identifier']}_e001.svg").exists()
     assert 1 <= len(list(newest_path.parent.glob("*.pt"))) <= 2
 
