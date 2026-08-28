@@ -36,7 +36,7 @@ class ModelConfig:
     num_heads: int = 4
     num_layers: int = 8
     num_global_tokens: int = 4
-    class_embed_dim: int = 8
+    class_embed_dim: int = 32
     time_embed_dim: int = 16
     dropout: float = 0.0
 
