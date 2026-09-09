@@ -92,6 +92,7 @@ def prepare_flow_batch(
     diffuser: OTFlowMatcher,
     batch_size: int,
     generator: torch.Generator,
+    matched: bool,
     lsa_workers: int,
 ) -> FlowBatch:
     batch = spur.sample_batch(batch_size, generator=generator)
@@ -99,15 +100,19 @@ def prepare_flow_batch(
     colors = batch["colors"].long()
     labels = batch["labels"].long()
     noise = spur.sample_noise(batch_size, generator=generator).to(data.dtype)
-    matched_noise = _spur_match.match(
-        data,
-        noise,
-        method="lsa",
-        colors=colors,
-        lsa_workers=lsa_workers,
+    endpoint_noise = (
+        _spur_match.match(
+            data,
+            noise,
+            method="lsa",
+            colors=colors,
+            lsa_workers=lsa_workers,
+        )
+        if matched
+        else noise
     )
     time = diffuser.sample_training_times(batch_size, data.device, generator)
-    state, target_velocity = diffuser.interpolate(data, matched_noise, time)
+    state, target_velocity = diffuser.interpolate(data, endpoint_noise, time)
     return FlowBatch(state, target_velocity, colors, labels, time)
 
 

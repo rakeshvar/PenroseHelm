@@ -19,6 +19,7 @@ model:
 
 flow:
   time_schedule: sin
+  matched: true
   lsa_workers: 8
 
 train:

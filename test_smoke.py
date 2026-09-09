@@ -63,7 +63,7 @@ def smoke_values(output: Path, epochs: int = 1, schedule: str = "sin") -> dict:
         time_embed_dim=4,
         dropout=0.0,
     )
-    values["flow"].update(time_schedule=schedule, lsa_workers=1)
+    values["flow"].update(time_schedule=schedule, matched=True, lsa_workers=1)
     values["train"].update(
         batch_size=2,
         samples_per_epoch=2,
@@ -163,7 +163,12 @@ def check_otfm_and_svg(root: Path) -> None:
     generator = make_generator(device, 17)
     diffuser = OTFlowMatcher(config.flow.time_schedule)
     prepared = prepare_flow_batch(
-        spur, diffuser, config.train.batch_size, generator, config.flow.lsa_workers
+        spur,
+        diffuser,
+        config.train.batch_size,
+        generator,
+        config.flow.matched,
+        config.flow.lsa_workers,
     )
     model = DirectTransformer(config.model, len(spur.class_names))
     prediction = model(
@@ -189,6 +194,31 @@ def check_otfm_and_svg(root: Path) -> None:
     )
     assert result.permutation is not None
     assert torch.equal(colors.gather(1, result.permutation), colors)
+
+    unmatched_generator = make_generator(device, 23)
+    expected_generator = make_generator(device, 23)
+    expected_batch = spur.sample_batch(
+        config.train.batch_size, generator=expected_generator
+    )
+    expected_noise = spur.sample_noise(
+        config.train.batch_size, generator=expected_generator
+    ).to(expected_batch["xya"].dtype)
+    unmatched = prepare_flow_batch(
+        spur,
+        diffuser,
+        config.train.batch_size,
+        unmatched_generator,
+        False,
+        config.flow.lsa_workers,
+    )
+    expected_time = diffuser.sample_training_times(
+        config.train.batch_size, device, expected_generator
+    )
+    expected_state, expected_velocity = diffuser.interpolate(
+        expected_batch["xya"].float(), expected_noise, expected_time
+    )
+    assert torch.equal(unmatched.state, expected_state)
+    assert torch.equal(unmatched.target_velocity, expected_velocity)
 
     generated, sample_colors, _ = reverse_sample(
         model, spur, diffuser, 1, 2, generator

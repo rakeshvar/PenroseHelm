@@ -264,6 +264,7 @@ def train(config: Config, init_weights_path: Path | None = None) -> Path | None:
                     diffuser,
                     config.train.batch_size,
                     training_generator,
+                    config.flow.matched,
                     config.flow.lsa_workers,
                 )
                 prediction = model(

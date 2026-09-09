@@ -44,6 +44,7 @@ class ModelConfig:
 @dataclass
 class FlowConfig:
     time_schedule: str = "sin"
+    matched: bool = True
     lsa_workers: int = 8
 
 
@@ -123,6 +124,7 @@ IMMUTABLE_ON_RESUME = (
     "model.time_embed_dim",
     "model.dropout",
     "flow.time_schedule",
+    "flow.matched",
     "train.batch_size",
     "train.samples_per_epoch",
     "train.learning_rate",
@@ -222,6 +224,8 @@ def validate(config: Config) -> None:
         raise ValueError("model.dropout must be in [0,1)")
     if config.flow.time_schedule not in {"linear", "sin"}:
         raise ValueError("flow.time_schedule must be 'linear' or 'sin'")
+    if not isinstance(config.flow.matched, bool):
+        raise ValueError("flow.matched must be true or false")
     if config.flow.lsa_workers <= 0:
         raise ValueError("flow.lsa_workers must be positive")
     if min(
@@ -248,7 +252,7 @@ def validate(config: Config) -> None:
 def effective_translation(config: SpurConfig) -> float:
     if config.translation_canvas is not None:
         return float(config.translation_canvas)
-    return math.sqrt(config.num_tiles) if config.symmetry == 5 else 2.0
+    return 2.0
 
 
 def effective_samples_per_epoch(config: Config) -> int:
@@ -272,21 +276,23 @@ def cool_class_tag(num_cool_classes: int | None) -> str:
 
 def make_identifier(config: Config, now: datetime | None = None) -> str:
     now = now or datetime.now(timezone.utc)
+    coupling = "" if config.flow.matched else "_unmatched"
     return (
         f"helm_{now:%m%d_%H%M}_"
         f"{config.model.d_model}x{config.model.num_layers}_"
         f"t{config.spur.num_ret_tiles}_{config.flow.time_schedule}_"
-        f"{cool_class_tag(config.spur.num_cool_classes)}"
+        f"{cool_class_tag(config.spur.num_cool_classes)}{coupling}"
     )
 
 
 def make_run_name(config: Config) -> str:
+    coupling = "" if config.flow.matched else "-unmatched"
     return (
         f"helm-{symmetry_name(config.spur.symmetry)}"
         f"{config.spur.num_ret_tiles}-"
         f"{config.model.d_model}x{config.model.num_layers}-"
         f"{config.flow.time_schedule}_"
-        f"{cool_class_tag(config.spur.num_cool_classes)}"
+        f"{cool_class_tag(config.spur.num_cool_classes)}{coupling}"
     )
 
 
